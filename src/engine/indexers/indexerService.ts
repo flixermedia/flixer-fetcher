@@ -1,0 +1,157 @@
+import { Inject, Injectable } from "@tsed/di";
+import { $log } from "@tsed/logger";
+import { FetcherDataSource } from "../../datasources/fetcherDataSource.js";
+import { Indexer } from "../../entities/indexer.entity.js";
+import { eventBus } from "../../events/eventBus.js";
+import { loadCardigannDefinitions, queryCardigannIndexer, type CardigannDefinition } from "./cardigannRunner.js";
+import { queryTorznabIndexer } from "./torznabClient.js";
+import type { IndexerSearchQuery, ReleaseCandidate } from "./types.js";
+
+@Injectable()
+export class IndexerService {
+	private definitions: Map<string, CardigannDefinition>;
+
+	constructor(@Inject(FetcherDataSource) private readonly ds: FetcherDataSource) {
+		this.definitions = loadCardigannDefinitions();
+	}
+
+	getAvailableDefinitions(): Array<{ id: string; name: string; type: string }> {
+		return Array.from(this.definitions.values()).map((d) => ({
+			id: d.id,
+			name: d.name,
+			type: d.type,
+		}));
+	}
+
+	async list(): Promise<Indexer[]> {
+		return this.ds.getRepository(Indexer).find({ order: { priority: "ASC", name: "ASC" } });
+	}
+
+	async getById(id: string): Promise<Indexer | null> {
+		return this.ds.getRepository(Indexer).findOneBy({ id });
+	}
+
+	async create(input: Partial<Indexer>): Promise<Indexer> {
+		const repo = this.ds.getRepository(Indexer);
+		const entity = repo.create({
+			name: input.name ?? "New Indexer",
+			protocol: input.protocol ?? "torznab",
+			baseUrl: input.baseUrl ?? "",
+			apiKey: input.apiKey ?? "",
+			definitionId: input.definitionId ?? null,
+			categories: input.categories ?? [],
+			settings: input.settings ?? {},
+			priority: input.priority ?? 25,
+			enableRss: input.enableRss ?? true,
+			enableInteractiveSearch: input.enableInteractiveSearch ?? true,
+			enableAutomaticSearch: input.enableAutomaticSearch ?? true,
+			enabled: input.enabled ?? true,
+			seedRatioLimit: input.seedRatioLimit ?? null,
+			seedTimeMinutes: input.seedTimeMinutes ?? null,
+		});
+		return repo.save(entity);
+	}
+
+	async update(id: string, input: Partial<Indexer>): Promise<Indexer | null> {
+		const repo = this.ds.getRepository(Indexer);
+		const existing = await repo.findOneBy({ id });
+		if (!existing) return null;
+		Object.assign(existing, input);
+		return repo.save(existing);
+	}
+
+	async remove(id: string): Promise<boolean> {
+		const res = await this.ds.getRepository(Indexer).delete({ id });
+		return (res.affected ?? 0) > 0;
+	}
+
+	async testIndexer(id: string): Promise<{ ok: boolean; count: number; error?: string }> {
+		const indexer = await this.getById(id);
+		if (!indexer) return { ok: false, count: 0, error: "Indexer not found" };
+		try {
+			const results = await this.querySingleIndexer(indexer, { mediaType: "movie", query: "test", limit: 5 });
+			await this.recordSuccess(indexer);
+			return { ok: true, count: results.length };
+		} catch (err) {
+			const msg = err instanceof Error ? err.message : String(err);
+			await this.recordFailure(indexer, msg);
+			return { ok: false, count: 0, error: msg };
+		}
+	}
+
+	async search(query: IndexerSearchQuery, mode: "interactive" | "automatic" | "rss" = "interactive"): Promise<ReleaseCandidate[]> {
+		const now = new Date();
+		const indexers = (await this.list()).filter((idx) => {
+			if (!idx.enabled) return false;
+			if (idx.disabledUntil && idx.disabledUntil > now) return false;
+			if (mode === "interactive" && !idx.enableInteractiveSearch) return false;
+			if (mode === "automatic" && !idx.enableAutomaticSearch) return false;
+			if (mode === "rss" && !idx.enableRss) return false;
+			return true;
+		});
+
+		const settled = await Promise.allSettled(
+			indexers.map(async (indexer) => {
+				try {
+					const items = await this.querySingleIndexer(indexer, query);
+					await this.recordSuccess(indexer);
+					return items;
+				} catch (err) {
+					const msg = err instanceof Error ? err.message : String(err);
+					await this.recordFailure(indexer, msg);
+					$log.warn({ event: "INDEXER_QUERY_FAILED", indexer: indexer.name, error: msg });
+					return [];
+				}
+			}),
+		);
+
+		const all: ReleaseCandidate[] = [];
+		const seenGuids = new Set<string>();
+		for (const res of settled) {
+			if (res.status !== "fulfilled") continue;
+			for (const item of res.value) {
+				const dedupeKey = `${item.indexerId}:${item.guid}`;
+				if (seenGuids.has(dedupeKey)) continue;
+				seenGuids.add(dedupeKey);
+				all.push(item);
+			}
+		}
+		return all;
+	}
+
+	async querySingleIndexer(indexer: Indexer, query: IndexerSearchQuery): Promise<ReleaseCandidate[]> {
+		if (indexer.protocol === "cardigann") {
+			const def = indexer.definitionId ? this.definitions.get(indexer.definitionId) : undefined;
+			if (!def) {
+				throw new Error(`Cardigann definition '${indexer.definitionId ?? ""}' not found`);
+			}
+			return queryCardigannIndexer(indexer, def, query);
+		}
+		return queryTorznabIndexer(indexer, query);
+	}
+
+	private async recordSuccess(indexer: Indexer): Promise<void> {
+		if (indexer.failureCount === 0 && indexer.healthStatus === "healthy") return;
+		await this.ds.getRepository(Indexer).update(indexer.id, {
+			failureCount: 0,
+			healthStatus: "healthy",
+			lastError: null,
+			disabledUntil: null,
+		});
+		eventBus.publish("indexer.health", { indexerId: indexer.id, name: indexer.name, status: "healthy" });
+	}
+
+	private async recordFailure(indexer: Indexer, error: string): Promise<void> {
+		const failureCount = indexer.failureCount + 1;
+		const backoffMinutes = Math.min(60, 2 ** Math.min(failureCount, 6));
+		const disabledUntil = failureCount >= 3 ? new Date(Date.now() + backoffMinutes * 60_000) : null;
+		const healthStatus = failureCount >= 3 ? "disabled" : "degraded";
+		await this.ds.getRepository(Indexer).update(indexer.id, {
+			failureCount,
+			healthStatus,
+			lastError: error,
+			disabledUntil,
+		});
+		eventBus.publish("indexer.health", { indexerId: indexer.id, name: indexer.name, status: healthStatus, error });
+	}
+}

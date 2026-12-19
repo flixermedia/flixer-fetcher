@@ -1,0 +1,72 @@
+import { mkdtempSync, rmSync, writeFileSync, existsSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { createFetcherDataSource } from "../../datasources/fetcherDataSource.js";
+import { DownloadItem } from "../../entities/downloadItem.entity.js";
+import { RootFolder } from "../../entities/rootFolder.entity.js";
+import { TrackedMedia } from "../../entities/trackedMedia.entity.js";
+import { ImporterService } from "./importerService.js";
+
+describe("ImporterService", () => {
+	const tempDirs: string[] = [];
+
+	afterEach(() => {
+		for (const dir of tempDirs) {
+			rmSync(dir, { recursive: true, force: true });
+		}
+		tempDirs.length = 0;
+	});
+
+	it("hardlinks completed movie file into formatted destination and updates TrackedMedia", async () => {
+		const base = mkdtempSync(join(tmpdir(), "flixer-fetcher-imp-"));
+		tempDirs.push(base);
+		const dlDir = join(base, "dl");
+		const libDir = join(base, "movies");
+		const ds = await createFetcherDataSource({ sqlitePath: ":memory:", databaseUrl: null });
+
+		const root = await ds.getRepository(RootFolder).save(
+			ds.getRepository(RootFolder).create({ mediaType: "movie", path: libDir }),
+		);
+		const media = await ds.getRepository(TrackedMedia).save(
+			ds.getRepository(TrackedMedia).create({
+				mediaType: "movie",
+				title: "The Matrix",
+				sortTitle: "Matrix",
+				year: 1999,
+				externalIds: { tmdbId: 603 },
+				rootFolderId: root.id,
+				tags: [],
+			}),
+		);
+
+		const { mkdirSync } = await import("node:fs");
+		mkdirSync(dlDir, { recursive: true });
+		writeFileSync(join(dlDir, "The.Matrix.1999.1080p.BluRay-sample.mkv"), "small");
+		writeFileSync(join(dlDir, "The.Matrix.1999.1080p.BluRay.mkv"), "real-movie-content");
+
+		const download = await ds.getRepository(DownloadItem).save(
+			ds.getRepository(DownloadItem).create({
+				mediaId: media.id,
+				protocol: "torrent",
+				title: "The.Matrix.1999.1080p.BluRay-SPARKS",
+				downloadUrl: "magnet:?xt=urn:btih:123",
+				savePath: dlDir,
+			}),
+		);
+
+		const importer = new ImporterService(ds);
+		const result = await importer.importDownload(download);
+
+		expect(result.mode).toBe("hardlink");
+		expect(result.importedPaths).toHaveLength(1);
+		expect(result.importedPaths[0]).toContain("The Matrix (1999) [Bluray-1080p].mkv");
+		expect(existsSync(result.importedPaths[0])).toBe(true);
+
+		const updated = await ds.getRepository(TrackedMedia).findOneByOrFail({ id: media.id });
+		expect(updated.hasFile).toBe(true);
+		expect(updated.currentQuality).toBe("Bluray-1080p");
+
+		await ds.destroy();
+	});
+});

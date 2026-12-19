@@ -1,0 +1,30 @@
+id: nyaa
+name: Nyaa.si
+type: public
+links:
+  - https://nyaa.si
+search:
+  paths:
+    - path: "?f=0&c=1_2&q={{ .Keywords }}&s=seeders&o=desc"
+  rows:
+    selector: table.torrent-list tbody tr
+  fields:
+    title:
+      selector: td:nth-child(2) a:last-child
+    details:
+      selector: td:nth-child(2) a:last-child
+      attribute: href
+    download:
+      selector: td:nth-child(3) a[href$=".torrent"]
+      attribute: href
+    magnet:
+      selector: td:nth-child(3) a[href^="magnet:"]
+      attribute: href
+    size:
+      selector: td:nth-child(4)
+    date:
+      selector: td:nth-child(5)
+    seeders:
+      selector: td:nth-child(6)
+    leechers:
+      selector: td:nth-child(7)
