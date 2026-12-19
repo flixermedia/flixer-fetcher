@@ -1,7 +1,7 @@
 import { Column, CreateDateColumn, Entity, PrimaryGeneratedColumn, UpdateDateColumn } from "typeorm";
 import { DATE_COLUMN_TYPE } from "./columnTypes.js";
 
-export type IndexerProtocol = "torznab" | "newznab" | "cardigann" | "rss";
+export type IndexerProtocol = "torznab" | "newznab" | "cardigann" | "module" | "rss";
 export type IndexerHealth = "healthy" | "degraded" | "disabled";
 
 @Entity({ name: "indexers" })

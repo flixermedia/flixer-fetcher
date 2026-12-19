@@ -4,6 +4,8 @@ import { FetcherDataSource } from "../../datasources/fetcherDataSource.js";
 import { Indexer } from "../../entities/indexer.entity.js";
 import { eventBus } from "../../events/eventBus.js";
 import { loadCardigannDefinitions, queryCardigannIndexer, type CardigannDefinition } from "./cardigannRunner.js";
+import { getTrackerModule, listTrackerModules } from "./modules/registry.js";
+import type { TrackerSettingField } from "./modules/trackerModule.js";
 import { queryTorznabIndexer } from "./torznabClient.js";
 import type { IndexerSearchQuery, ReleaseCandidate } from "./types.js";
 
@@ -15,12 +17,36 @@ export class IndexerService {
 		this.definitions = loadCardigannDefinitions();
 	}
 
-	getAvailableDefinitions(): Array<{ id: string; name: string; type: string }> {
-		return Array.from(this.definitions.values()).map((d) => ({
-			id: d.id,
-			name: d.name,
-			type: d.type,
+	getAvailableDefinitions(): Array<{
+		id: string;
+		name: string;
+		type: string;
+		protocol: "module" | "cardigann";
+		defaultBaseUrl?: string;
+		description?: string;
+		supportedMediaTypes?: string[];
+		requiredSettings: TrackerSettingField[];
+	}> {
+		const modules = listTrackerModules().map((m) => ({
+			id: m.id,
+			name: m.name,
+			type: m.type,
+			protocol: "module" as const,
+			defaultBaseUrl: m.defaultBaseUrl,
+			description: m.description,
+			supportedMediaTypes: m.supportedMediaTypes,
+			requiredSettings: m.requiredSettings,
 		}));
+		const cardigannOnly = Array.from(this.definitions.values())
+			.filter((d) => !getTrackerModule(d.id))
+			.map((d) => ({
+				id: d.id,
+				name: d.name,
+				type: d.type,
+				protocol: "cardigann" as const,
+				requiredSettings: [],
+			}));
+		return [...modules, ...cardigannOnly];
 	}
 
 	async list(): Promise<Indexer[]> {
@@ -120,6 +146,13 @@ export class IndexerService {
 	}
 
 	async querySingleIndexer(indexer: Indexer, query: IndexerSearchQuery): Promise<ReleaseCandidate[]> {
+		if (indexer.protocol === "module") {
+			const mod = getTrackerModule(indexer.definitionId);
+			if (!mod) {
+				throw new Error(`Tracker module '${indexer.definitionId ?? ""}' not found`);
+			}
+			return mod.search(indexer, query);
+		}
 		if (indexer.protocol === "cardigann") {
 			const def = indexer.definitionId ? this.definitions.get(indexer.definitionId) : undefined;
 			if (!def) {
@@ -128,6 +161,20 @@ export class IndexerService {
 			return queryCardigannIndexer(indexer, def, query);
 		}
 		return queryTorznabIndexer(indexer, query);
+	}
+
+	async resolveDownloadUrl(candidate: ReleaseCandidate): Promise<string> {
+		if (candidate.magnetUrl) return candidate.magnetUrl;
+		if (candidate.indexerId) {
+			const indexer = await this.getById(candidate.indexerId);
+			if (indexer?.protocol === "module") {
+				const mod = getTrackerModule(indexer.definitionId);
+				if (mod?.resolveDownload) {
+					return mod.resolveDownload(indexer, candidate);
+				}
+			}
+		}
+		return candidate.downloadUrl;
 	}
 
 	private async recordSuccess(indexer: Indexer): Promise<void> {

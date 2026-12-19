@@ -7,6 +7,7 @@ import { BlocklistItem } from "../../entities/blocklistItem.entity.js";
 import { DownloadItem, type DownloadProtocol, type DownloadStatus } from "../../entities/downloadItem.entity.js";
 import { ReleaseHistory } from "../../entities/releaseHistory.entity.js";
 import { eventBus } from "../../events/eventBus.js";
+import { IndexerService } from "../indexers/indexerService.js";
 import type { ReleaseCandidate } from "../indexers/types.js";
 import { NativeNzbEngine } from "./nativeNzbEngine.js";
 import { NativeTorrentEngine } from "./nativeTorrentEngine.js";
@@ -28,7 +29,10 @@ export class DownloadManagerService implements OnDestroy {
 	readonly nzbEngine: NativeNzbEngine;
 	private importCallback: ((download: DownloadItem) => Promise<void>) | null = null;
 
-	constructor(@Inject(FetcherDataSource) private readonly ds: FetcherDataSource) {
+	constructor(
+		@Inject(FetcherDataSource) private readonly ds: FetcherDataSource,
+		@Inject(IndexerService) private readonly indexers?: IndexerService,
+	) {
 		this.torrentEngine = new NativeTorrentEngine(config.btPort);
 		this.nzbEngine = new NativeNzbEngine();
 	}
@@ -63,6 +67,10 @@ export class DownloadManagerService implements OnDestroy {
 		const protocol: DownloadProtocol = candidate.protocol;
 		const clientType = protocol === "usenet" ? "native-nzb" : "native-bt";
 
+		const resolvedUrl = this.indexers
+			? await this.indexers.resolveDownloadUrl(candidate)
+			: candidate.magnetUrl || candidate.downloadUrl;
+
 		const item = await repo.save(
 			repo.create({
 				mediaId: input.mediaId ?? null,
@@ -73,7 +81,7 @@ export class DownloadManagerService implements OnDestroy {
 				protocol,
 				clientType,
 				title: candidate.title,
-				downloadUrl: candidate.magnetUrl || candidate.downloadUrl,
+				downloadUrl: resolvedUrl,
 				status: "queued",
 				sizeBytes: candidate.sizeBytes,
 				isPrivate: Boolean(input.isPrivate),

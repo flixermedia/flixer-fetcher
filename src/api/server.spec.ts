@@ -1,7 +1,6 @@
 import { PlatformFastify } from "@tsed/platform-fastify";
 import type { FastifyInstance } from "fastify";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { Server } from "../server.js";
 
 describe("Flixer Fetcher HTTP API", () => {
 	let platform: Awaited<ReturnType<typeof PlatformFastify.bootstrap>>;
@@ -10,6 +9,7 @@ describe("Flixer Fetcher HTTP API", () => {
 	beforeAll(async () => {
 		process.env.NODE_ENV = "test";
 		process.env.SQLITE_PATH = ":memory:";
+		const { Server } = await import("../server.js");
 		platform = await PlatformFastify.bootstrap(Server, {
 			httpPort: false,
 			httpsPort: false,
@@ -60,5 +60,9 @@ describe("Flixer Fetcher HTTP API", () => {
 		const huntConfigs = await fastify.inject({ method: "GET", url: "/api/v1/hunting/configs" });
 		expect(huntConfigs.statusCode).toBe(200);
 		expect(huntConfigs.json()).toHaveLength(4);
+
+		const defsRes = await fastify.inject({ method: "GET", url: "/api/v1/indexers/definitions" });
+		expect(defsRes.statusCode).toBe(200);
+		expect(defsRes.json().length).toBeGreaterThanOrEqual(13);
 	});
 });
