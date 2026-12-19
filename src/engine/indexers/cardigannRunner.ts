@@ -2,7 +2,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import axios from "axios";
 import * as cheerio from "cheerio";
-import yaml from "js-yaml";
+import { load as loadYaml } from "js-yaml";
 import { config } from "../../config/config.js";
 import type { Indexer } from "../../entities/indexer.entity.js";
 import type { IndexerSearchQuery, ReleaseCandidate } from "./types.js";
@@ -35,7 +35,7 @@ export function loadCardigannDefinitions(dir = join(process.cwd(), "definitions"
 		const files = readdirSync(dir).filter((f) => f.endsWith(".yml") || f.endsWith(".yaml"));
 		for (const file of files) {
 			const raw = readFileSync(join(dir, file), "utf8");
-			const def = yaml.load(raw) as CardigannDefinition;
+			const def = loadYaml(raw) as CardigannDefinition;
 			if (def?.id && def?.search?.rows?.selector) {
 				map.set(def.id, def);
 			}
