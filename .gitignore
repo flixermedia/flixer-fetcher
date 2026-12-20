@@ -1,8 +1,8 @@
-node_modules/
-dist/
-coverage/
-data/
-downloads/
+/node_modules/
+/dist/
+/coverage/
+/data/
+/downloads/
 *.db
 *.db-shm
 *.db-wal
