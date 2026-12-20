@@ -25,7 +25,7 @@ export default defineConfig({
 		sourcemap: true,
 		minify: false,
 		rollupOptions: {
-			external: [...builtinModules, ...builtinModules.map((m) => `node:${m}`), "better-sqlite3", "webtorrent", "pg", "pg-boss"],
+			external: [...builtinModules, ...builtinModules.map((m) => `node:${m}`), "webtorrent", "pg", "pg-boss"],
 			output: {
 				entryFileNames: "index.js",
 				format: "es",

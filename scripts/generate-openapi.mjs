@@ -3,7 +3,7 @@ import { resolve } from "node:path";
 import { PlatformFastify } from "@tsed/platform-fastify";
 
 process.env.NODE_ENV = "test";
-process.env.SQLITE_PATH = ":memory:";
+process.env.DATABASE_URL = process.env.DATABASE_URL || "postgres://flixer:flixer@postgres:5432/flixer";
 
 const { Server } = await import("../dist/server.js");
 const platform = await PlatformFastify.bootstrap(Server);

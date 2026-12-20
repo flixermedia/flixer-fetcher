@@ -2,6 +2,7 @@ import axios from "axios";
 import { XMLBuilder, XMLParser } from "fast-xml-parser";
 import type { DownloadProtocol } from "../../entities/downloadItem.entity.js";
 import type { Indexer } from "../../entities/indexer.entity.js";
+import { getActiveProxyAgents } from "./modules/httpHelper.js";
 import type { IndexerSearchQuery, ReleaseCandidate } from "./types.js";
 
 const xmlParser = new XMLParser({
@@ -188,7 +189,35 @@ export async function queryTorznabIndexer(
 		timeout: timeoutMs,
 		responseType: "text",
 		headers: { Accept: "application/xml, application/rss+xml, text/xml" },
+		...getActiveProxyAgents(),
 	});
 
 	return parseTorznabXml(response.data, indexer);
+}
+
+export async function queryRssIndexer(
+	indexer: Indexer,
+	query: IndexerSearchQuery,
+	timeoutMs = 15_000,
+): Promise<ReleaseCandidate[]> {
+	const response = await axios.get<string>(indexer.baseUrl, {
+		timeout: timeoutMs,
+		responseType: "text",
+		headers: {
+			Accept: "application/rss+xml, application/xml, text/xml",
+			...(indexer.apiKey ? { "X-Api-Key": indexer.apiKey } : {}),
+		},
+		...getActiveProxyAgents(),
+	});
+	const candidates = parseTorznabXml(response.data, indexer);
+	const rawQuery = query.query?.trim().toLowerCase();
+	if (!rawQuery || rawQuery === "test") {
+		return query.limit ? candidates.slice(0, query.limit) : candidates;
+	}
+	const tokens = rawQuery.split(/\s+/).filter(Boolean);
+	const filtered = candidates.filter((c) => {
+		const hay = c.title.toLowerCase();
+		return tokens.every((t) => hay.includes(t));
+	});
+	return query.limit ? filtered.slice(0, query.limit) : filtered;
 }

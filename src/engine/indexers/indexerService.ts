@@ -1,12 +1,15 @@
 import { Inject, Injectable } from "@tsed/di";
 import { $log } from "@tsed/logger";
+import { config } from "../../config/config.js";
 import { FetcherDataSource } from "../../datasources/fetcherDataSource.js";
+import { FetcherSetting } from "../../entities/fetcherSetting.entity.js";
 import { Indexer } from "../../entities/indexer.entity.js";
 import { eventBus } from "../../events/eventBus.js";
 import { loadCardigannDefinitions, queryCardigannIndexer, type CardigannDefinition } from "./cardigannRunner.js";
+import { runWithNetworkContext } from "./modules/httpHelper.js";
 import { getTrackerModule, listTrackerModules } from "./modules/registry.js";
 import type { TrackerSettingField } from "./modules/trackerModule.js";
-import { queryTorznabIndexer } from "./torznabClient.js";
+import { queryRssIndexer, queryTorznabIndexer } from "./torznabClient.js";
 import type { IndexerSearchQuery, ReleaseCandidate } from "./types.js";
 
 @Injectable()
@@ -118,8 +121,15 @@ export class IndexerService {
 
 		const settled = await Promise.allSettled(
 			indexers.map(async (indexer) => {
+				const budgetMs = indexer.useFlaresolverr ? 20_000 : 8_000;
+				let timer: NodeJS.Timeout | undefined;
 				try {
-					const items = await this.querySingleIndexer(indexer, query);
+					const items = await Promise.race([
+						this.querySingleIndexer(indexer, query),
+						new Promise<never>((_resolve, reject) => {
+							timer = setTimeout(() => reject(new Error(`Tracker timed out after ${budgetMs}ms`)), budgetMs);
+						}),
+					]);
 					await this.recordSuccess(indexer);
 					return items;
 				} catch (err) {
@@ -127,6 +137,8 @@ export class IndexerService {
 					await this.recordFailure(indexer, msg);
 					$log.warn({ event: "INDEXER_QUERY_FAILED", indexer: indexer.name, error: msg });
 					return [];
+				} finally {
+					if (timer) clearTimeout(timer);
 				}
 			}),
 		);
@@ -145,22 +157,59 @@ export class IndexerService {
 		return all;
 	}
 
+	private async resolveNetworkContext(indexer: Indexer): Promise<{ flaresolverrUrl: string | null; proxyUrl: string | null }> {
+		const rows = await this.ds.getRepository(FetcherSetting).find({
+			where: [{ key: "flaresolverrEnabled" }, { key: "flaresolverrUrl" }, { key: "proxyEnabled" }, { key: "proxyUrl" }],
+		});
+		const map = new Map(rows.map((r) => [r.key, r.value]));
+
+		let flaresolverrUrl: string | null = null;
+		if (indexer.useFlaresolverr) {
+			const solverEnabled = map.has("flaresolverrEnabled") ? map.get("flaresolverrEnabled") === "true" : Boolean(config.flaresolverrUrl);
+			if (solverEnabled) {
+				flaresolverrUrl = (map.get("flaresolverrUrl") ?? config.flaresolverrUrl ?? "").trim().replace(/\/+$/, "") || null;
+			}
+		}
+
+		let proxyUrl: string | null = null;
+		if (indexer.useProxy) {
+			const override = indexer.proxyUrl?.trim();
+			if (override) {
+				proxyUrl = override;
+			} else {
+				const envProxy = process.env.FETCHER_PROXY_URL?.trim() || "";
+				const proxyEnabled = map.has("proxyEnabled") ? map.get("proxyEnabled") === "true" : Boolean(envProxy);
+				if (proxyEnabled) {
+					proxyUrl = (map.get("proxyUrl") ?? envProxy).trim() || null;
+				}
+			}
+		}
+
+		return { flaresolverrUrl, proxyUrl };
+	}
+
 	async querySingleIndexer(indexer: Indexer, query: IndexerSearchQuery): Promise<ReleaseCandidate[]> {
-		if (indexer.protocol === "module") {
-			const mod = getTrackerModule(indexer.definitionId);
-			if (!mod) {
-				throw new Error(`Tracker module '${indexer.definitionId ?? ""}' not found`);
+		const ctx = await this.resolveNetworkContext(indexer);
+		return runWithNetworkContext(ctx, async () => {
+			if (indexer.protocol === "module") {
+				const mod = getTrackerModule(indexer.definitionId);
+				if (!mod) {
+					throw new Error(`Tracker module '${indexer.definitionId ?? ""}' not found`);
+				}
+				return mod.search(indexer, query);
 			}
-			return mod.search(indexer, query);
-		}
-		if (indexer.protocol === "cardigann") {
-			const def = indexer.definitionId ? this.definitions.get(indexer.definitionId) : undefined;
-			if (!def) {
-				throw new Error(`Cardigann definition '${indexer.definitionId ?? ""}' not found`);
+			if (indexer.protocol === "cardigann") {
+				const def = indexer.definitionId ? this.definitions.get(indexer.definitionId) : undefined;
+				if (!def) {
+					throw new Error(`Cardigann definition '${indexer.definitionId ?? ""}' not found`);
+				}
+				return queryCardigannIndexer(indexer, def, query);
 			}
-			return queryCardigannIndexer(indexer, def, query);
-		}
-		return queryTorznabIndexer(indexer, query);
+			if (indexer.protocol === "rss") {
+				return queryRssIndexer(indexer, query);
+			}
+			return queryTorznabIndexer(indexer, query);
+		});
 	}
 
 	async resolveDownloadUrl(candidate: ReleaseCandidate): Promise<string> {

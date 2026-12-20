@@ -1,6 +1,7 @@
 import { RE2JS } from "re2js";
 import type { CustomFormat, CustomFormatSpec } from "../../entities/customFormat.entity.js";
 import type { QualityProfile } from "../../entities/qualityProfile.entity.js";
+import type { ReleaseProfile } from "../../entities/releaseProfile.entity.js";
 import type { ReleaseCandidate } from "../indexers/types.js";
 import { parseReleaseTitle, type ParsedRelease } from "../parser/releaseParser.js";
 
@@ -87,6 +88,7 @@ export function scoreRelease(
 	candidate: ReleaseCandidate,
 	profile: QualityProfile,
 	customFormats: CustomFormat[],
+	releaseProfiles: ReleaseProfile[] = [],
 ): ScoredRelease {
 	const parsed = parseReleaseTitle(candidate.title, profile.mediaType);
 	const rejections: string[] = [];
@@ -108,6 +110,32 @@ export function scoreRelease(
 
 	if (customFormatScore < profile.minFormatScore) {
 		rejections.push(`Custom format score ${customFormatScore} is below minimum ${profile.minFormatScore}`);
+	}
+
+	const sizeMb = (candidate.sizeBytes || 0) / (1024 * 1024);
+	for (const rp of releaseProfiles) {
+		if (!rp.enabled || rp.mediaType !== profile.mediaType) continue;
+		for (const req of rp.requiredTerms ?? []) {
+			if (req && !safeRegexTest(req, candidate.title)) {
+				rejections.push(`Missing required term '${req}' (${rp.name})`);
+			}
+		}
+		for (const ign of rp.ignoredTerms ?? []) {
+			if (ign && safeRegexTest(ign, candidate.title)) {
+				rejections.push(`Contains ignored term '${ign}' (${rp.name})`);
+			}
+		}
+		if (rp.minSizeMb != null && rp.minSizeMb > 0 && sizeMb > 0 && sizeMb < rp.minSizeMb) {
+			rejections.push(`Size ${Math.round(sizeMb)} MB is below minimum ${rp.minSizeMb} MB (${rp.name})`);
+		}
+		if (rp.maxSizeMb != null && rp.maxSizeMb > 0 && sizeMb > rp.maxSizeMb) {
+			rejections.push(`Size ${Math.round(sizeMb)} MB exceeds maximum ${rp.maxSizeMb} MB (${rp.name})`);
+		}
+		for (const pref of rp.preferredTerms ?? []) {
+			if (pref.term && safeRegexTest(pref.term, candidate.title)) {
+				customFormatScore += pref.score || 0;
+			}
+		}
 	}
 
 	return {

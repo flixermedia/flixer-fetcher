@@ -1,10 +1,13 @@
-import { join } from "node:path";
+import { rm } from "node:fs/promises";
+import { join, resolve } from "node:path";
 import { Inject, Injectable, OnDestroy } from "@tsed/di";
 import { $log } from "@tsed/logger";
+import { IsNull, Not } from "typeorm";
 import { config } from "../../config/config.js";
 import { FetcherDataSource } from "../../datasources/fetcherDataSource.js";
 import { BlocklistItem } from "../../entities/blocklistItem.entity.js";
 import { DownloadItem, type DownloadProtocol, type DownloadStatus } from "../../entities/downloadItem.entity.js";
+import { FetcherSetting } from "../../entities/fetcherSetting.entity.js";
 import { ReleaseHistory } from "../../entities/releaseHistory.entity.js";
 import { eventBus } from "../../events/eventBus.js";
 import { IndexerService } from "../indexers/indexerService.js";
@@ -17,6 +20,7 @@ export interface EnqueueReleaseInput {
 	mediaId?: string | null;
 	episodeId?: string | null;
 	albumId?: string | null;
+	trackId?: string | null;
 	bookId?: string | null;
 	quality?: string | null;
 	customFormatScore?: number;
@@ -28,6 +32,7 @@ export class DownloadManagerService implements OnDestroy {
 	readonly torrentEngine: NativeTorrentEngine;
 	readonly nzbEngine: NativeNzbEngine;
 	private importCallback: ((download: DownloadItem) => Promise<void>) | null = null;
+	private stalledCallback: ((download: DownloadItem) => Promise<void>) | null = null;
 
 	constructor(
 		@Inject(FetcherDataSource) private readonly ds: FetcherDataSource,
@@ -41,6 +46,10 @@ export class DownloadManagerService implements OnDestroy {
 		this.importCallback = cb;
 	}
 
+	onDownloadStalled(cb: (download: DownloadItem) => Promise<void>): void {
+		this.stalledCallback = cb;
+	}
+
 	async list(): Promise<DownloadItem[]> {
 		return this.ds.getRepository(DownloadItem).find({ order: { addedAt: "DESC" } });
 	}
@@ -49,10 +58,11 @@ export class DownloadManagerService implements OnDestroy {
 		return this.ds.getRepository(DownloadItem).findOneBy({ id });
 	}
 
-	async isBlocklisted(guid?: string, infoHash?: string): Promise<boolean> {
+	async isBlocklisted(guid?: string, infoHash?: string, title?: string, mediaId?: string): Promise<boolean> {
 		const repo = this.ds.getRepository(BlocklistItem);
 		if (guid && (await repo.findOneBy({ guid }))) return true;
 		if (infoHash && (await repo.findOneBy({ infoHash: infoHash.toLowerCase() }))) return true;
+		if (title && mediaId && (await repo.findOneBy({ releaseTitle: title, mediaId }))) return true;
 		return false;
 	}
 
@@ -76,6 +86,7 @@ export class DownloadManagerService implements OnDestroy {
 				mediaId: input.mediaId ?? null,
 				episodeId: input.episodeId ?? null,
 				albumId: input.albumId ?? null,
+				trackId: input.trackId ?? null,
 				bookId: input.bookId ?? null,
 				indexerId: candidate.indexerId || null,
 				protocol,
@@ -85,6 +96,7 @@ export class DownloadManagerService implements OnDestroy {
 				status: "queued",
 				sizeBytes: candidate.sizeBytes,
 				isPrivate: Boolean(input.isPrivate),
+				lastProgressAt: new Date(),
 			}),
 		);
 
@@ -93,6 +105,7 @@ export class DownloadManagerService implements OnDestroy {
 				mediaId: input.mediaId ?? null,
 				episodeId: input.episodeId ?? null,
 				albumId: input.albumId ?? null,
+				trackId: input.trackId ?? null,
 				bookId: input.bookId ?? null,
 				indexerId: candidate.indexerId || null,
 				releaseTitle: candidate.title,
@@ -147,6 +160,14 @@ export class DownloadManagerService implements OnDestroy {
 				continue;
 			}
 
+			const hasProgressed =
+				live.downloadedBytes > item.downloadedBytes ||
+				live.progress > item.progress ||
+				live.downloadSpeed > 0;
+			if (hasProgressed || !item.lastProgressAt) {
+				item.lastProgressAt = new Date();
+			}
+
 			const nextStatus: DownloadStatus = live.done ? "completed" : item.status;
 			item.progress = live.progress;
 			item.sizeBytes = live.sizeBytes || item.sizeBytes;
@@ -158,7 +179,28 @@ export class DownloadManagerService implements OnDestroy {
 			item.ratio = live.ratio;
 			item.savePath = live.savePath || item.savePath;
 
-			if (live.done && item.status !== "completed" && item.status !== "importing") {
+			if (!live.done && !hasProgressed && (item.status === "downloading" || item.status === "queued" || item.status === "stalled")) {
+				const { stallTimeoutMinutes, stallRetryEnabled } = await this.getStallSettings();
+				if (stallTimeoutMinutes > 0) {
+					const baseline = item.lastProgressAt ?? item.addedAt;
+					if (Date.now() - baseline.getTime() >= stallTimeoutMinutes * 60_000) {
+						$log.warn({ event: "DOWNLOAD_STALLED_TIMEOUT", id: item.id, title: item.title, stallTimeoutMinutes });
+						await this.failAndBlocklist(item, `Stalled at ${item.progress.toFixed(1)}% with 0 B/s for ${stallTimeoutMinutes}m`);
+						await adapter.remove(item.externalId, true);
+						await this.disposeDownloadFiles(item);
+						if (stallRetryEnabled && this.stalledCallback && item.mediaId) {
+							try {
+								await this.stalledCallback(item);
+							} catch (err) {
+								$log.warn({ event: "STALLED_RETRY_FAILED", id: item.id, error: String(err) });
+							}
+						}
+						continue;
+					}
+				}
+			}
+
+			if (live.done && !["completed", "importing", "seeding", "imported"].includes(item.status)) {
 				item.status = "importing";
 				item.completedAt = new Date();
 				await repo.save(item);
@@ -166,11 +208,23 @@ export class DownloadManagerService implements OnDestroy {
 				if (this.importCallback) {
 					try {
 						await this.importCallback(item);
-						item.status = item.protocol === "torrent" ? "seeding" : "completed";
+						const cleanupMinutes = await this.getCleanupMinutes();
+						if (cleanupMinutes <= 0) {
+							await this.disposeDownloadFiles(item);
+							item.status = "imported";
+							item.savePath = null;
+						} else {
+							item.status = item.protocol === "torrent" ? "seeding" : "imported";
+						}
 					} catch (err) {
 						$log.error({ event: "IMPORT_FAILED", downloadId: item.id, error: String(err) });
-						item.status = "failed";
-						item.errorMessage = err instanceof Error ? err.message : String(err);
+						const errMsg = err instanceof Error ? err.message : String(err);
+						await this.failAndBlocklist(item, `Import failed: ${errMsg}`);
+						const { stallRetryEnabled } = await this.getStallSettings();
+						if (stallRetryEnabled && this.stalledCallback && item.mediaId) {
+							void this.stalledCallback(item).catch(() => {});
+						}
+						continue;
 					}
 				} else {
 					item.status = nextStatus;
@@ -186,6 +240,62 @@ export class DownloadManagerService implements OnDestroy {
 				uploadSpeed: item.uploadSpeed,
 				etaSeconds: item.etaSeconds,
 			});
+		}
+
+		await this.cleanupExpiredDownloads();
+	}
+
+	async getCleanupMinutes(): Promise<number> {
+		const row = await this.ds.getRepository(FetcherSetting).findOneBy({ key: "downloadCleanupMinutes" });
+		const parsed = row ? Number.parseInt(row.value, 10) : 0;
+		return Number.isFinite(parsed) && parsed >= 0 ? parsed : 0;
+	}
+
+	async getStallSettings(): Promise<{ stallTimeoutMinutes: number; stallRetryEnabled: boolean }> {
+		const rows = await this.ds.getRepository(FetcherSetting).find({
+			where: [{ key: "stallTimeoutMinutes" }, { key: "stallRetryEnabled" }],
+		});
+		const map = new Map(rows.map((r) => [r.key, r.value]));
+		const parsed = map.has("stallTimeoutMinutes") ? Number.parseInt(map.get("stallTimeoutMinutes")!, 10) : 15;
+		const stallTimeoutMinutes = Number.isFinite(parsed) && parsed >= 0 ? parsed : 15;
+		const stallRetryEnabled = map.has("stallRetryEnabled") ? map.get("stallRetryEnabled") !== "false" : true;
+		return { stallTimeoutMinutes, stallRetryEnabled };
+	}
+
+	private async disposeDownloadFiles(item: DownloadItem): Promise<void> {
+		if (item.externalId) {
+			const adapter = item.protocol === "usenet" ? this.nzbEngine : this.torrentEngine;
+			await adapter.remove(item.externalId, true).catch(() => {});
+		}
+		if (item.savePath) {
+			const dlRoot = resolve(config.downloadDir);
+			const target = resolve(item.savePath);
+			if (target === dlRoot || target.startsWith(`${dlRoot}/`)) {
+				await rm(target, { recursive: true, force: true }).catch(() => {});
+			}
+		}
+	}
+
+	private async cleanupExpiredDownloads(): Promise<void> {
+		const cleanupMinutes = await this.getCleanupMinutes();
+		const repo = this.ds.getRepository(DownloadItem);
+		const candidates = await repo.find({
+			where: [
+				{ status: "seeding", savePath: Not(IsNull()) },
+				{ status: "imported", savePath: Not(IsNull()) },
+				{ status: "completed", savePath: Not(IsNull()) },
+			],
+		});
+		const cutoffMs = cleanupMinutes * 60_000;
+		const now = Date.now();
+		for (const item of candidates) {
+			const completedAt = item.completedAt?.getTime() ?? item.updatedAt?.getTime() ?? 0;
+			if (cutoffMs <= 0 || (completedAt > 0 && now - completedAt >= cutoffMs)) {
+				await this.disposeDownloadFiles(item);
+				item.status = "imported";
+				item.savePath = null;
+				await repo.save(item);
+			}
 		}
 	}
 
@@ -217,9 +327,11 @@ export class DownloadManagerService implements OnDestroy {
 		const repo = this.ds.getRepository(DownloadItem);
 		const item = await repo.findOneBy({ id });
 		if (!item) return false;
-		if (item.externalId) {
+		if (deleteFiles) {
+			await this.disposeDownloadFiles(item);
+		} else if (item.externalId) {
 			const adapter = item.protocol === "usenet" ? this.nzbEngine : this.torrentEngine;
-			await adapter.remove(item.externalId, deleteFiles);
+			await adapter.remove(item.externalId, false);
 		}
 		if (blocklist) {
 			await this.ds.getRepository(BlocklistItem).save(

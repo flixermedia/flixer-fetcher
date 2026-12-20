@@ -9,6 +9,7 @@ export type DownloadStatus =
 	| "seeding"
 	| "unpacking"
 	| "importing"
+	| "imported"
 	| "completed"
 	| "failed"
 	| "paused"
@@ -27,6 +28,9 @@ export class DownloadItem {
 
 	@Column({ type: "varchar", length: 36, nullable: true })
 	albumId!: string | null;
+
+	@Column({ type: "varchar", length: 36, nullable: true })
+	trackId!: string | null;
 
 	@Column({ type: "varchar", length: 36, nullable: true })
 	bookId!: string | null;
@@ -90,6 +94,9 @@ export class DownloadItem {
 
 	@UpdateDateColumn()
 	updatedAt!: Date;
+
+	@Column({ type: DATE_COLUMN_TYPE, nullable: true })
+	lastProgressAt!: Date | null;
 
 	@Column({ type: DATE_COLUMN_TYPE, nullable: true })
 	completedAt!: Date | null;

@@ -1,6 +1,19 @@
 import { PlatformFastify } from "@tsed/platform-fastify";
 import type { FastifyInstance } from "fastify";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+
+vi.mock("../datasources/fetcherDataSource.js", async () => {
+	const { injectable } = await import("@tsed/di");
+	const { createTestDataSource } = await import("../datasources/testDataSource.js");
+	const FetcherDataSource = injectable(Symbol.for("FetcherDataSource"))
+		.type("typeorm:datasource")
+		.asyncFactory(() => createTestDataSource())
+		.token();
+	return {
+		FetcherDataSource,
+		createFetcherDataSource: createTestDataSource,
+	};
+});
 
 describe("Flixer Fetcher HTTP API", () => {
 	let platform: Awaited<ReturnType<typeof PlatformFastify.bootstrap>>;
@@ -8,7 +21,13 @@ describe("Flixer Fetcher HTTP API", () => {
 
 	beforeAll(async () => {
 		process.env.NODE_ENV = "test";
-		process.env.SQLITE_PATH = ":memory:";
+		delete process.env.DATABASE_URL;
+		delete process.env.FETCHER_SECRET;
+		delete process.env.FLIXER_INTERNAL_SECRET;
+		delete process.env.FLIXER_INTERNAL_TOKEN_FILE;
+		const { config } = await import("../config/config.js");
+		config.secret = "";
+		config.databaseUrl = null;
 		const { Server } = await import("../server.js");
 		platform = await PlatformFastify.bootstrap(Server, {
 			httpPort: false,

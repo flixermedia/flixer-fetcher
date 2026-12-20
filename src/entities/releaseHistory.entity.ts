@@ -18,6 +18,9 @@ export class ReleaseHistory {
 	albumId!: string | null;
 
 	@Column({ type: "varchar", length: 36, nullable: true })
+	trackId!: string | null;
+
+	@Column({ type: "varchar", length: 36, nullable: true })
 	bookId!: string | null;
 
 	@Column({ type: "varchar", length: 36, nullable: true })

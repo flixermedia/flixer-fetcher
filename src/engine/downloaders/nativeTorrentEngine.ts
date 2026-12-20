@@ -55,6 +55,9 @@ export class NativeTorrentEngine implements DownloadClientAdapter {
 		});
 		if (this.dlLimit >= 0) this.client.throttleDownload?.(this.dlLimit);
 		if (this.ulLimit >= 0) this.client.throttleUpload?.(this.ulLimit);
+		(this.client as unknown as { on?: (ev: string, fn: (err: unknown) => void) => void }).on?.("error", (err) => {
+			console.error("[NativeTorrentEngine] WebTorrent client error:", err);
+		});
 		return this.client;
 	}
 
@@ -64,12 +67,23 @@ export class NativeTorrentEngine implements DownloadClientAdapter {
 
 		return new Promise((resolve, reject) => {
 			let settled = false;
+			let checkTimer: NodeJS.Timeout | null = null;
 			const timer = setTimeout(() => {
 				if (!settled) {
 					settled = true;
+					if (checkTimer) clearInterval(checkTimer);
 					reject(new Error("Timed out waiting for torrent metadata"));
 				}
 			}, 30_000);
+
+			const finish = (ready: { infoHash: string; path?: string }) => {
+				if (settled || !ready?.infoHash) return;
+				settled = true;
+				clearTimeout(timer);
+				if (checkTimer) clearInterval(checkTimer);
+				this.torrents.set(ready.infoHash, ready as never);
+				resolve({ externalId: ready.infoHash, savePath: ready.path || opts.savePath });
+			};
 
 			const torrent = client.add(
 				opts.url,
@@ -78,17 +92,25 @@ export class NativeTorrentEngine implements DownloadClientAdapter {
 					dht: opts.isPrivate ? false : true,
 					lsd: opts.isPrivate ? false : true,
 				},
-				(ready) => {
+				(ready) => finish(ready),
+			);
+
+			if (torrent && typeof (torrent as unknown as { on?: unknown }).on === "function") {
+				(torrent as unknown as { on: (ev: string, fn: (err: unknown) => void) => void }).on("error", (err) => {
 					if (settled) return;
 					settled = true;
 					clearTimeout(timer);
-					this.torrents.set(ready.infoHash, ready);
-					resolve({ externalId: ready.infoHash, savePath: ready.path || opts.savePath });
-				},
-			);
+					if (checkTimer) clearInterval(checkTimer);
+					reject(err instanceof Error ? err : new Error(String(err)));
+				});
+			}
 
-			if (torrent?.infoHash && !settled) {
-				this.torrents.set(torrent.infoHash, torrent);
+			if (torrent?.infoHash) {
+				finish(torrent);
+			} else if (torrent) {
+				checkTimer = setInterval(() => {
+					if (torrent.infoHash) finish(torrent);
+				}, 50);
 			}
 		});
 	}

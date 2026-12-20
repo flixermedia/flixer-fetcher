@@ -1,4 +1,5 @@
 import "dotenv/config";
+import { existsSync, readFileSync } from "node:fs";
 
 export interface FetcherConfig {
 	port: number;
@@ -6,7 +7,6 @@ export interface FetcherConfig {
 	nodeEnv: string;
 	databaseUrl: string | null;
 	databaseSchema: string;
-	sqlitePath: string;
 	secret: string;
 	flixerUrl: string;
 	indexerUrl: string;
@@ -21,15 +21,25 @@ export interface FetcherConfig {
 	allowPublicTrackers: boolean;
 }
 
+function readTokenFile(path?: string): string {
+	const trimmed = path?.trim();
+	if (!trimmed || !existsSync(trimmed)) return "";
+	try {
+		return readFileSync(trimmed, "utf8").trim();
+	} catch {
+		return "";
+	}
+}
+
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): FetcherConfig {
+	const secret = env.FETCHER_SECRET?.trim() || env.FLIXER_INTERNAL_SECRET?.trim() || readTokenFile(env.FLIXER_INTERNAL_TOKEN_FILE);
 	return {
 		port: Number.parseInt(env.PORT ?? "8099", 10) || 8099,
 		host: env.HOST ?? "0.0.0.0",
 		nodeEnv: env.NODE_ENV ?? "development",
 		databaseUrl: env.DATABASE_URL?.trim() || null,
 		databaseSchema: env.DATABASE_SCHEMA?.trim() || "fetcher",
-		sqlitePath: env.SQLITE_PATH?.trim() || "./data/flixer-fetcher.db",
-		secret: env.FETCHER_SECRET?.trim() || env.FLIXER_INTERNAL_SECRET?.trim() || "",
+		secret,
 		flixerUrl: (env.FLIXER_URL ?? "http://localhost:8083").replace(/\/+$/, ""),
 		indexerUrl: (env.INDEXER_URL ?? "http://localhost:8092").replace(/\/+$/, ""),
 		indexerSecret: env.INDEXER_SECRET?.trim() || env.FLIXER_INTERNAL_SECRET?.trim() || "",

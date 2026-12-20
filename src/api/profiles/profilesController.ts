@@ -5,6 +5,7 @@ import { Delete, Enum, Get, Patch, Post } from "@tsed/schema";
 import { FetcherDataSource } from "../../datasources/fetcherDataSource.js";
 import { CustomFormat, type CustomFormatSpec } from "../../entities/customFormat.entity.js";
 import { QualityProfile } from "../../entities/qualityProfile.entity.js";
+import { ReleaseProfile } from "../../entities/releaseProfile.entity.js";
 import type { MediaDomain } from "../../entities/rootFolder.entity.js";
 
 @Controller("/api/v1/profiles")
@@ -76,6 +77,34 @@ export class ProfilesController {
 	async deleteCustomFormat(@PathParams("id") id: string) {
 		const res = await this.ds.getRepository(CustomFormat).delete({ id });
 		if ((res.affected ?? 0) === 0) throw new NotFound(`Custom format '${id}' not found`);
+		return { deleted: true, id };
+	}
+
+	@Get("/release-profiles")
+	async listReleaseProfiles(@QueryParams("mediaType") @Enum("movie", "series", "music", "book") mediaType?: MediaDomain) {
+		const repo = this.ds.getRepository(ReleaseProfile);
+		return mediaType ? repo.findBy({ mediaType }) : repo.find();
+	}
+
+	@Post("/release-profiles")
+	async createReleaseProfile(@BodyParams() body: Partial<ReleaseProfile>) {
+		const repo = this.ds.getRepository(ReleaseProfile);
+		return repo.save(repo.create(body));
+	}
+
+	@Patch("/release-profiles/:id")
+	async updateReleaseProfile(@PathParams("id") id: string, @BodyParams() body: Partial<ReleaseProfile>) {
+		const repo = this.ds.getRepository(ReleaseProfile);
+		const existing = await repo.findOneBy({ id });
+		if (!existing) throw new NotFound(`Release profile '${id}' not found`);
+		Object.assign(existing, body);
+		return repo.save(existing);
+	}
+
+	@Delete("/release-profiles/:id")
+	async deleteReleaseProfile(@PathParams("id") id: string) {
+		const res = await this.ds.getRepository(ReleaseProfile).delete({ id });
+		if ((res.affected ?? 0) === 0) throw new NotFound(`Release profile '${id}' not found`);
 		return { deleted: true, id };
 	}
 }

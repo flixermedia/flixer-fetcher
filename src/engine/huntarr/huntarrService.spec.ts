@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { createFetcherDataSource } from "../../datasources/fetcherDataSource.js";
+import { createTestDataSource } from "../../datasources/testDataSource.js";
 import { TrackedMedia } from "../../entities/trackedMedia.entity.js";
 import { DownloadManagerService } from "../downloaders/downloadManagerService.js";
 import { IndexerService } from "../indexers/indexerService.js";
@@ -7,7 +7,7 @@ import { HuntarrService } from "./huntarrService.js";
 
 describe("HuntarrService", () => {
 	it("searches missing monitored movies, grabs best release, and respects cooldown", async () => {
-		const ds = await createFetcherDataSource({ sqlitePath: ":memory:", databaseUrl: null });
+		const ds = await createTestDataSource();
 		await ds.getRepository(TrackedMedia).save(
 			ds.getRepository(TrackedMedia).create({
 				mediaType: "movie",

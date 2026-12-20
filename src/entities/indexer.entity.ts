@@ -45,6 +45,15 @@ export class Indexer {
 	@Column({ type: "boolean", default: true })
 	enabled!: boolean;
 
+	@Column({ type: "boolean", default: false })
+	useFlaresolverr!: boolean;
+
+	@Column({ type: "boolean", default: false })
+	useProxy!: boolean;
+
+	@Column({ type: "varchar", length: 512, nullable: true })
+	proxyUrl!: string | null;
+
 	@Column({ type: "float", nullable: true })
 	seedRatioLimit!: number | null;
 

@@ -61,6 +61,15 @@ export class TrackedMedia {
 	@Column({ type: "simple-json" })
 	tags!: string[];
 
+	@Column({ name: "request_id", type: "varchar", length: 64, nullable: true })
+	requestId!: string | null;
+
+	@Column({ name: "requested_by_user_id", type: "varchar", length: 64, nullable: true })
+	requestedByUserId!: string | null;
+
+	@Column({ name: "requested_by_name", type: "varchar", length: 120, nullable: true })
+	requestedByName!: string | null;
+
 	@Column({ type: DATE_COLUMN_TYPE, nullable: true })
 	lastHuntedAt!: Date | null;
 

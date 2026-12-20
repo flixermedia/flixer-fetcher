@@ -5,6 +5,7 @@ import * as cheerio from "cheerio";
 import { load as loadYaml } from "js-yaml";
 import { config } from "../../config/config.js";
 import type { Indexer } from "../../entities/indexer.entity.js";
+import { fetchWithOptionalSolver } from "./modules/httpHelper.js";
 import type { IndexerSearchQuery, ReleaseCandidate } from "./types.js";
 
 export interface CardigannFieldSpec {
@@ -94,27 +95,7 @@ function extractField($: cheerio.CheerioAPI, row: cheerio.Cheerio<any>, spec?: C
 }
 
 async function fetchHtmlWithOptionalSolver(url: string, timeoutMs = 15_000): Promise<string> {
-	try {
-		const res = await axios.get<string>(url, {
-			timeout: timeoutMs,
-			responseType: "text",
-			headers: { "User-Agent": "FlixerFetcher/0.1" },
-		});
-		return res.data;
-	} catch (err) {
-		const status = axios.isAxiosError(err) ? err.response?.status : undefined;
-		if ((status === 403 || status === 503) && config.flaresolverrUrl) {
-			const solved = await axios.post<{ solution?: { response?: string } }>(
-				`${config.flaresolverrUrl}/v1`,
-				{ cmd: "request.get", url, maxTimeout: 30_000 },
-				{ timeout: 35_000 },
-			);
-			if (solved.data?.solution?.response) {
-				return solved.data.solution.response;
-			}
-		}
-		throw err;
-	}
+	return fetchWithOptionalSolver(url, { timeoutMs });
 }
 
 export function parseCardigannHtml(
