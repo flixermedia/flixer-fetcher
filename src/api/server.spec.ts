@@ -46,7 +46,8 @@ describe("Flixer Fetcher HTTP API", () => {
 	it("returns 200 on /healthz and /readyz", async () => {
 		const health = await fastify.inject({ method: "GET", url: "/healthz" });
 		expect(health.statusCode).toBe(200);
-		expect(health.json()).toEqual({ status: "ok", service: "flixer-fetcher" });
+		expect(health.json()).toMatchObject({ status: "ok", service: "flixer-fetcher" });
+		expect(typeof health.json().version).toBe("string");
 
 		const ready = await fastify.inject({ method: "GET", url: "/readyz" });
 		expect(ready.statusCode).toBe(200);
