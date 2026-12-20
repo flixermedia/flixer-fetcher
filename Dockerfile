@@ -12,8 +12,10 @@ RUN npm run build && npm prune --omit=dev
 
 FROM node:24-bookworm-slim AS runtime
 WORKDIR /app
+ARG APP_VERSION=0.1.0
 ENV NODE_ENV=production
 ENV PORT=8099
+ENV APP_VERSION=${APP_VERSION}
 
 RUN groupadd --system flixer && useradd --system --gid flixer --home-dir /var/lib/flixer-fetcher --create-home flixer \
     && mkdir -p /data/downloads /data/staging \
