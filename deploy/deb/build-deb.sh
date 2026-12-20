@@ -48,6 +48,11 @@ WorkingDirectory=/opt/flixer/fetcher
 Environment=PORT=8099
 Environment=NODE_ENV=production
 Environment=APP_VERSION=${VERSION}
+Environment=DOWNLOAD_DIR=/var/lib/flixer/fetcher/downloads
+Environment=STAGING_DIR=/var/lib/flixer/fetcher/staging
+Environment=FLIXER_URL=http://127.0.0.1:8081
+Environment=INDEXER_URL=http://127.0.0.1:8092
+Environment=FLIXER_INTERNAL_TOKEN_FILE=/run/flixer-secrets/app-secret
 EnvironmentFile=-/etc/flixer/flixer.env
 ExecStart=/opt/flixer/fetcher-node/bin/node /opt/flixer/fetcher/dist/index.js
 Restart=always
