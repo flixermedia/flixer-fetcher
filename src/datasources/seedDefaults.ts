@@ -1,5 +1,7 @@
 import type { DataSource } from "typeorm";
+import { listTrackerModules } from "../engine/indexers/modules/registry.js";
 import { HuntConfig } from "../entities/huntConfig.entity.js";
+import { Indexer } from "../entities/indexer.entity.js";
 import { NamingConfig } from "../entities/namingConfig.entity.js";
 import { QualityProfile } from "../entities/qualityProfile.entity.js";
 import type { MediaDomain } from "../entities/rootFolder.entity.js";
@@ -8,6 +10,7 @@ const DOMAINS: MediaDomain[] = ["movie", "series", "music", "book"];
 
 export async function seedDefaultConfigs(dataSource: DataSource): Promise<void> {
 	const huntRepo = dataSource.getRepository(HuntConfig);
+	const indexerRepo = dataSource.getRepository(Indexer);
 	const namingRepo = dataSource.getRepository(NamingConfig);
 	const profileRepo = dataSource.getRepository(QualityProfile);
 
@@ -94,5 +97,38 @@ export async function seedDefaultConfigs(dataSource: DataSource): Promise<void> 
 				formatScores: {},
 			}),
 		]);
+	}
+
+	const indexerCount = await indexerRepo.count();
+	if (indexerCount === 0) {
+		const publicModules = listTrackerModules().filter(
+			(mod) => mod.type === "public" && mod.requiredSettings.every((field) => !field.required),
+		);
+		if (publicModules.length > 0) {
+			await indexerRepo.save(
+				publicModules.map((mod) =>
+					indexerRepo.create({
+						name: mod.name,
+						protocol: "module",
+						baseUrl: mod.defaultBaseUrl,
+						apiKey: "",
+						definitionId: mod.id,
+						categories: [],
+						settings: {},
+						priority: 25,
+						enableRss: true,
+						enableInteractiveSearch: true,
+						enableAutomaticSearch: true,
+						enabled: true,
+						useFlaresolverr: false,
+						useProxy: false,
+						proxyUrl: null,
+						seedRatioLimit: null,
+						seedTimeMinutes: null,
+						healthStatus: "healthy",
+					}),
+				),
+			);
+		}
 	}
 }
